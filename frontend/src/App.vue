@@ -1,0 +1,141 @@
+<script setup>
+import { computed, onBeforeUnmount, reactive, ref } from 'vue'
+import PlotCanvas from './components/PlotCanvas.vue'
+
+const parameters = reactive({
+  carrierMHz: 1,
+  modulatingKHz: 1,
+  modulationAmplitude: 0.5,
+  noisePower: 0.01
+})
+const data = ref(null)
+const running = ref(false)
+const error = ref('')
+const cycles = ref(0)
+const totalTime = ref(0)
+const maxTime = ref(0)
+let timer
+let controller
+let runId = 0
+
+const averageTime = computed(() => cycles.value ? totalTime.value / cycles.value : 0)
+const modulationRange = computed(() => Math.max(1, parameters.modulationAmplitude * 1.2))
+const resultRange = computed(() => 1.2 + parameters.modulationAmplitude +
+  4 * Math.sqrt(parameters.noisePower))
+
+async function calculate(id) {
+  controller = new AbortController()
+  try {
+    const response = await fetch('/api/calculate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        carrierHz: parameters.carrierMHz * 1_000_000,
+        modulatingHz: parameters.modulatingKHz * 1_000,
+        modulationAmplitude: parameters.modulationAmplitude,
+        noisePower: parameters.noisePower
+      }),
+      signal: controller.signal
+    })
+    const result = await response.json()
+    if (!response.ok) throw new Error(result.error || 'Ошибка расчета')
+    if (id !== runId) return
+    data.value = result
+    cycles.value++
+    totalTime.value += result.computeMilliseconds
+    maxTime.value = Math.max(maxTime.value, result.computeMilliseconds)
+    error.value = ''
+  } catch (cause) {
+    if (cause.name !== 'AbortError' && id === runId) {
+      error.value = cause.message || 'Сервер недоступен'
+    }
+  } finally {
+    if (running.value && id === runId) timer = setTimeout(() => calculate(id), 250)
+  }
+}
+
+function start() {
+  if (running.value) return
+  runId++
+  cycles.value = 0
+  totalTime.value = 0
+  maxTime.value = 0
+  error.value = ''
+  running.value = true
+  calculate(runId)
+}
+
+function stop() {
+  running.value = false
+  runId++
+  clearTimeout(timer)
+  controller?.abort()
+}
+
+onBeforeUnmount(stop)
+</script>
+
+<template>
+  <main class="app-shell">
+    <section class="control-panel" aria-label="Параметры сигнала">
+      <div class="control-grid">
+        <label>
+          <span>Несущая частота <small>МГц</small></span>
+          <input v-model.number="parameters.carrierMHz" type="number" min="0.1" max="3" step="0.1" />
+        </label>
+        <label>
+          <span>Частота модуляции <small>кГц</small></span>
+          <input v-model.number="parameters.modulatingKHz" type="number" min="0.1" max="20" step="0.1" />
+        </label>
+        <label>
+          <span>Амплитуда модуляции</span>
+          <input v-model.number="parameters.modulationAmplitude" type="number" min="0" max="2" step="0.05" />
+        </label>
+        <label>
+          <span>Мощность шума</span>
+          <input v-model.number="parameters.noisePower" type="number" min="0" max="2" step="0.01" />
+        </label>
+      </div>
+      <div class="control-footer">
+        <div class="buttons">
+          <button class="start-button" :disabled="running" @click="start">▶ Старт</button>
+          <button class="stop-button" :disabled="!running" @click="stop">■ Стоп</button>
+        </div>
+        <span>{{ running ? 'Расчет идет' : 'Остановлен' }}</span>
+        <div class="metrics">
+          <span>Циклов <strong>{{ cycles }}</strong></span>
+          <span>Среднее <strong>{{ averageTime.toFixed(2) }} мс</strong></span>
+          <span>Максимум <strong>{{ maxTime.toFixed(2) }} мс</strong></span>
+        </div>
+      </div>
+      <p v-if="error" class="error" role="alert">{{ error }}</p>
+    </section>
+
+    <section class="charts" aria-label="Графики сигнала">
+      <article class="chart-card">
+        <div class="chart-heading"><h2>Модулирующий сигнал</h2><span>ВРЕМЯ</span></div>
+        <PlotCanvas :values="data?.modulating.values" :x-step="data?.modulating.xStep"
+          :y-min="-modulationRange" :y-max="modulationRange" unit="Время, мс" color="#0a8b81" />
+      </article>
+      <article class="chart-card">
+        <div class="chart-heading"><h2>Несущая частота</h2><span>УВЕЛИЧЕННЫЙ УЧАСТОК</span></div>
+        <PlotCanvas :values="data?.carrier.values" :x-step="data?.carrier.xStep"
+          :y-min="-1.2" :y-max="1.2" unit="Время, мкс" color="#7565c9" />
+      </article>
+      <article class="chart-card">
+        <div class="chart-heading"><h2>АМ сигнал с шумом</h2><span>ОГИБАЮЩАЯ</span></div>
+        <PlotCanvas :minimum="data?.result.minimum" :maximum="data?.result.maximum"
+          :x-step="data?.result.xStep" :y-min="-resultRange" :y-max="resultRange"
+          unit="Время, мс" color="#147ca6" />
+      </article>
+      <article class="chart-card">
+        <div class="chart-heading"><h2>Спектр возле несущей</h2><span>АМПЛИТУДА, дБ</span></div>
+        <PlotCanvas :values="data?.spectrum.values" :x-start="data?.spectrum.xStart"
+          :x-step="data?.spectrum.xStep" :y-min="-100" :y-max="10"
+          unit="Частота, кГц" color="#df8548" />
+      </article>
+    </section>
+
+    <footer>Шаг дискретизации 0,1 мкс · Длительность записи 3,2768 мс · Новый шум на каждом цикле</footer>
+  </main>
+</template>

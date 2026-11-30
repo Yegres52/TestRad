@@ -1,0 +1,10 @@
+.git
+dist
+tests
+scripts
+README.md
+**/bin
+**/obj
+**/node_modules
+frontend/dist
+backend/wwwroot
