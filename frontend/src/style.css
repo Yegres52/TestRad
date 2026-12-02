@@ -8,7 +8,7 @@ body { margin: 0; }
 .control-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .control-grid label { display: grid; gap: 6px; }
-input { width: 100%; padding: 8px; border: 1px solid #bfcbd3; border-radius: 6px; font: inherit; }
+input, select { width: 100%; padding: 8px; border: 1px solid #bfcbd3; border-radius: 6px; font: inherit; }
 .control-footer, .buttons, .metrics, .chart-heading { display: flex; align-items: center; gap: 12px; }
 .control-footer { flex-wrap: wrap; margin-top: 16px; }
 .metrics { margin-left: auto; }

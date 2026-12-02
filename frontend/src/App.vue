@@ -6,8 +6,10 @@ const parameters = reactive({
   carrierMHz: 1,
   modulatingKHz: 1,
   modulationAmplitude: 0.5,
-  noisePower: 0.01
+  noisePower: 0.01,
+  sampleCount: 32768
 })
+const sampleCounts = Array.from({ length: 18 }, (_, index) => 2 ** (index + 15))
 const data = ref(null)
 const running = ref(false)
 const error = ref('')
@@ -19,6 +21,7 @@ let controller
 let runId = 0
 
 const averageTime = computed(() => cycles.value ? totalTime.value / cycles.value : 0)
+const durationSeconds = computed(() => parameters.sampleCount / 10_000_000)
 const modulationRange = computed(() => Math.max(1, parameters.modulationAmplitude * 1.2))
 const resultRange = computed(() => 1.2 + parameters.modulationAmplitude +
   4 * Math.sqrt(parameters.noisePower))
@@ -33,7 +36,8 @@ async function calculate(id) {
         carrierHz: parameters.carrierMHz * 1_000_000,
         modulatingHz: parameters.modulatingKHz * 1_000,
         modulationAmplitude: parameters.modulationAmplitude,
-        noisePower: parameters.noisePower
+        noisePower: parameters.noisePower,
+        sampleCount: parameters.sampleCount
       }),
       signal: controller.signal
     })
@@ -95,6 +99,12 @@ onBeforeUnmount(stop)
           <span>Мощность шума</span>
           <input v-model.number="parameters.noisePower" type="number" min="0" max="2" step="0.01" />
         </label>
+        <label>
+          <span>Количество отсчётов</span>
+          <select v-model.number="parameters.sampleCount">
+            <option v-for="count in sampleCounts" :key="count" :value="count">{{ count.toLocaleString('ru-RU') }}</option>
+          </select>
+        </label>
       </div>
       <div class="control-footer">
         <div class="buttons">
@@ -136,6 +146,11 @@ onBeforeUnmount(stop)
       </article>
     </section>
 
-    <footer>Шаг дискретизации 0,1 мкс · Длительность записи 3,2768 мс · Новый шум на каждом цикле</footer>
+    <footer>
+      Шаг дискретизации 0,1 мкс · Длительность записи {{ durationSeconds.toLocaleString('ru-RU') }} с · Новый шум на каждом цикле
+      <template v-if="data && parameters.sampleCount > data.spectrumSampleCount">
+        · Спектр по окну {{ data.spectrumSampleCount.toLocaleString('ru-RU') }} отсчётов; временной график по выборкам
+      </template>
+    </footer>
   </main>
 </template>
