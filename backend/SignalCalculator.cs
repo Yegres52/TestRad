@@ -10,19 +10,15 @@ public sealed class SignalRequest
     public double ModulationAmplitude { get; set; } = 0.5;
     public double NoisePower { get; set; } = 0.01;
     public ulong SampleCount { get; set; } = 32768;
+    public int? NoiseSeed { get; set; }
 }
 
 public sealed record LinePlot(double XStep, double[] Values);
 public sealed record EnvelopePlot(double XStep, double[] Minimum, double[] Maximum);
 public sealed record SpectrumPlot(double XStart, double XStep, double[] Values);
-public sealed record SignalResponse(
-    LinePlot Modulating,
-    LinePlot Carrier,
-    EnvelopePlot Result,
-    SpectrumPlot Spectrum,
-    double ComputeMilliseconds,
-    int SpectrumSampleCount,
-    long MemoryBytes);
+public sealed record PlotResponse<T>(T Plot, double ComputeMilliseconds, long MemoryBytes);
+public sealed record SpectrumResponse(
+    SpectrumPlot Plot, double ComputeMilliseconds, long MemoryBytes, int SpectrumSampleCount);
 
 public static class SignalCalculator
 {
@@ -41,67 +37,103 @@ public static class SignalCalculator
         request.SampleCount is >= 32768 and <= 4294967296 &&
         (request.SampleCount & (request.SampleCount - 1)) == 0;
 
-    public static SignalResponse Calculate(SignalRequest request)
+    public static PlotResponse<LinePlot> CalculateModulating(SignalRequest request)
     {
         var timer = Stopwatch.StartNew();
-        ulong sampleCount = request.SampleCount;
-        int fftCount = (int)Math.Min(sampleCount, (ulong)MaxFftSamples);
-        var modulating = new double[PlotCount];
+        var values = new double[PlotCount];
+        ulong samplesPerColumn = request.SampleCount / PlotCount;
+        for (int column = 0; column < PlotCount; column++)
+        {
+            double time = (ulong)column * samplesPerColumn * TimeStep;
+            values[column] = request.ModulationAmplitude *
+                Math.Sin(2 * Pi * request.ModulatingHz * time);
+        }
+
+        timer.Stop();
+        double durationMs = request.SampleCount * TimeStep * 1000;
+        return new PlotResponse<LinePlot>(
+            new LinePlot(durationMs / PlotCount, values),
+            timer.Elapsed.TotalMilliseconds,
+            (long)values.Length * 8);
+    }
+
+    public static PlotResponse<LinePlot> CalculateCarrier(SignalRequest request)
+    {
+        var timer = Stopwatch.StartNew();
+        double carrierViewUs = Math.Clamp(20_000_000.0 / request.CarrierHz, 5, 100);
+        int carrierCount = (int)Math.Floor(carrierViewUs / (TimeStep * 1_000_000)) + 1;
+        var values = new double[carrierCount];
+        for (int i = 0; i < carrierCount; i++)
+        {
+            double time = i * TimeStep;
+            values[i] = Math.Cos(2 * Pi * request.CarrierHz * time);
+        }
+
+        timer.Stop();
+        return new PlotResponse<LinePlot>(
+            new LinePlot(TimeStep * 1_000_000, values),
+            timer.Elapsed.TotalMilliseconds,
+            (long)values.Length * 8);
+    }
+
+    public static PlotResponse<EnvelopePlot> CalculateResult(SignalRequest request)
+    {
+        var timer = Stopwatch.StartNew();
         var minimum = new double[PlotCount];
         var maximum = new double[PlotCount];
         Array.Fill(minimum, double.PositiveInfinity);
         Array.Fill(maximum, double.NegativeInfinity);
-
-        double carrierViewUs = Math.Clamp(20_000_000.0 / request.CarrierHz, 5, 100);
-        int carrierCount = (int)Math.Floor(carrierViewUs / (TimeStep * 1_000_000)) + 1;
-        var carrier = new double[carrierCount];
-        var frequencyData = new Complex[fftCount];
-        double windowSum = 0;
+        ulong samplesPerColumn = request.SampleCount / PlotCount;
         double noiseSigma = Math.Sqrt(request.NoisePower);
+        Random random = request.NoiseSeed is int seed ? new Random(seed) : Random.Shared;
 
-        for (int i = 0; i < fftCount; i++)
+        if (request.SampleCount <= MaxFftSamples)
         {
-            double time = i * TimeStep;
-            double mod = request.ModulationAmplitude * Math.Sin(2 * Pi * request.ModulatingHz * time);
-            double wave = Math.Cos(2 * Pi * request.CarrierHz * time);
-            double value = (1 + mod) * wave +
-                (noiseSigma > 0 ? noiseSigma * NormalNoise() : 0);
-            if (i < carrierCount) carrier[i] = wave;
-            if (sampleCount == (ulong)fftCount)
+            for (ulong i = 0; i < request.SampleCount; i++)
             {
-                int column = i / (fftCount / PlotCount);
-                if (i % (fftCount / PlotCount) == 0) modulating[column] = mod;
+                int column = (int)(i / samplesPerColumn);
+                double value = SignalAt(i, request, noiseSigma, random);
                 minimum[column] = Math.Min(minimum[column], value);
                 maximum[column] = Math.Max(maximum[column], value);
             }
-
-            double window = 0.5 - 0.5 * Math.Cos(2 * Pi * i / (fftCount - 1));
-            frequencyData[i] = new Complex(value * window, 0);
-            windowSum += window;
         }
-
-        if (sampleCount > (ulong)fftCount)
+        else
         {
-            ulong samplesPerColumn = sampleCount / PlotCount;
             for (int column = 0; column < PlotCount; column++)
             {
                 ulong columnStart = (ulong)column * samplesPerColumn;
-                double modTime = columnStart * TimeStep;
-                modulating[column] = request.ModulationAmplitude *
-                    Math.Sin(2 * Pi * request.ModulatingHz * modTime);
-
                 for (int point = 0; point < EnvelopeSamplesPerColumn; point++)
                 {
                     ulong sample = columnStart + (ulong)point * samplesPerColumn / EnvelopeSamplesPerColumn;
-                    double time = sample * TimeStep;
-                    double mod = request.ModulationAmplitude * Math.Sin(2 * Pi * request.ModulatingHz * time);
-                    double wave = Math.Cos(2 * Pi * request.CarrierHz * time);
-                    double value = (1 + mod) * wave +
-                        (noiseSigma > 0 ? noiseSigma * NormalNoise() : 0);
+                    double value = SignalAt(sample, request, noiseSigma, random);
                     minimum[column] = Math.Min(minimum[column], value);
                     maximum[column] = Math.Max(maximum[column], value);
                 }
             }
+        }
+
+        timer.Stop();
+        double durationMs = request.SampleCount * TimeStep * 1000;
+        return new PlotResponse<EnvelopePlot>(
+            new EnvelopePlot(durationMs / PlotCount, minimum, maximum),
+            timer.Elapsed.TotalMilliseconds,
+            (long)(minimum.Length + maximum.Length) * 8);
+    }
+
+    public static SpectrumResponse CalculateSpectrum(SignalRequest request)
+    {
+        var timer = Stopwatch.StartNew();
+        int fftCount = (int)Math.Min(request.SampleCount, (ulong)MaxFftSamples);
+        var frequencyData = new Complex[fftCount];
+        double windowSum = 0;
+        double noiseSigma = Math.Sqrt(request.NoisePower);
+        Random random = request.NoiseSeed is int seed ? new Random(seed) : Random.Shared;
+        for (int i = 0; i < fftCount; i++)
+        {
+            double value = SignalAt((ulong)i, request, noiseSigma, random);
+            double window = 0.5 - 0.5 * Math.Cos(2 * Pi * i / (fftCount - 1));
+            frequencyData[i] = new Complex(value * window, 0);
+            windowSum += window;
         }
 
         Fft(frequencyData);
@@ -117,24 +149,27 @@ public static class SignalCalculator
             spectrum[i - firstBin] = 20 * Math.Log10(Math.Max(amplitude, 1e-6));
         }
 
-        long memoryBytes = (long)frequencyData.Length * 16 +
-            (long)(modulating.Length + minimum.Length + maximum.Length + carrier.Length + spectrum.Length) * 8;
         timer.Stop();
-        double durationMs = sampleCount * TimeStep * 1000;
-        return new SignalResponse(
-            new LinePlot(durationMs / PlotCount, modulating),
-            new LinePlot(TimeStep * 1_000_000, carrier),
-            new EnvelopePlot(durationMs / PlotCount, minimum, maximum),
+        return new SpectrumResponse(
             new SpectrumPlot(firstBin * binHz / 1000, binHz / 1000, spectrum),
             timer.Elapsed.TotalMilliseconds,
-            fftCount,
-            memoryBytes);
+            (long)frequencyData.Length * 16 + (long)spectrum.Length * 8,
+            fftCount);
     }
 
-    private static double NormalNoise()
+    private static double SignalAt(ulong sample, SignalRequest request, double noiseSigma, Random random)
     {
-        double u1 = 1 - Random.Shared.NextDouble();
-        double u2 = Random.Shared.NextDouble();
+        double time = sample * TimeStep;
+        double mod = request.ModulationAmplitude * Math.Sin(2 * Pi * request.ModulatingHz * time);
+        double wave = Math.Cos(2 * Pi * request.CarrierHz * time);
+        return (1 + mod) * wave +
+            (noiseSigma > 0 ? noiseSigma * NormalNoise(random) : 0);
+    }
+
+    private static double NormalNoise(Random random)
+    {
+        double u1 = 1 - random.NextDouble();
+        double u2 = random.NextDouble();
         return Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Pi * u2);
     }
 

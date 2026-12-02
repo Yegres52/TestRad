@@ -20,7 +20,7 @@ if (webRoot is not null)
 
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
 
-app.MapPost("/api/calculate", (SignalRequest request) =>
+IResult HandleCalculation(SignalRequest request, Func<SignalRequest, object> calculate)
 {
     if (!SignalCalculator.IsValid(request))
     {
@@ -32,7 +32,16 @@ app.MapPost("/api/calculate", (SignalRequest request) =>
         });
     }
 
-    return Results.Ok(SignalCalculator.Calculate(request));
-});
+    return Results.Ok(calculate(request));
+}
+
+app.MapPost("/api/calculate/modulating", (SignalRequest request) =>
+    HandleCalculation(request, SignalCalculator.CalculateModulating));
+app.MapPost("/api/calculate/carrier", (SignalRequest request) =>
+    HandleCalculation(request, SignalCalculator.CalculateCarrier));
+app.MapPost("/api/calculate/result", (SignalRequest request) =>
+    HandleCalculation(request, SignalCalculator.CalculateResult));
+app.MapPost("/api/calculate/spectrum", (SignalRequest request) =>
+    HandleCalculation(request, SignalCalculator.CalculateSpectrum));
 
 app.Run();

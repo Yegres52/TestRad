@@ -29,25 +29,39 @@ const resultRange = computed(() => 1.2 + parameters.modulationAmplitude +
 async function calculate(id) {
   controller = new AbortController()
   try {
-    const response = await fetch('/api/calculate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        carrierHz: parameters.carrierMHz * 1_000_000,
-        modulatingHz: parameters.modulatingKHz * 1_000,
-        modulationAmplitude: parameters.modulationAmplitude,
-        noisePower: parameters.noisePower,
-        sampleCount: parameters.sampleCount
-      }),
-      signal: controller.signal
+    const body = JSON.stringify({
+      carrierHz: parameters.carrierMHz * 1_000_000,
+      modulatingHz: parameters.modulatingKHz * 1_000,
+      modulationAmplitude: parameters.modulationAmplitude,
+      noisePower: parameters.noisePower,
+      sampleCount: parameters.sampleCount,
+      noiseSeed: Math.floor(Math.random() * 2_147_483_647)
     })
-    const result = await response.json()
-    if (!response.ok) throw new Error(result.error || 'Ошибка расчета')
+    const names = ['modulating', 'carrier', 'result', 'spectrum']
+    const parts = await Promise.all(names.map(async name => {
+      const response = await fetch(`/api/calculate/${name}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        signal: controller.signal
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Ошибка расчета')
+      return result
+    }))
     if (id !== runId) return
-    data.value = result
+    data.value = {
+      modulating: parts[0].plot,
+      carrier: parts[1].plot,
+      result: parts[2].plot,
+      spectrum: parts[3].plot,
+      spectrumSampleCount: parts[3].spectrumSampleCount,
+      memoryBytes: parts.reduce((sum, part) => sum + part.memoryBytes, 0)
+    }
+    const computeMilliseconds = parts.reduce((sum, part) => sum + part.computeMilliseconds, 0)
     cycles.value++
-    totalTime.value += result.computeMilliseconds
-    maxTime.value = Math.max(maxTime.value, result.computeMilliseconds)
+    totalTime.value += computeMilliseconds
+    maxTime.value = Math.max(maxTime.value, computeMilliseconds)
     error.value = ''
   } catch (cause) {
     if (cause.name !== 'AbortError' && id === runId) {

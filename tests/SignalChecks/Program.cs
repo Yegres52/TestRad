@@ -1,30 +1,35 @@
 using SignalServer;
 
 var parameters = new SignalRequest { NoisePower = 0 };
-var first = SignalCalculator.Calculate(parameters);
-var second = SignalCalculator.Calculate(parameters);
+var modulating = SignalCalculator.CalculateModulating(parameters);
+var carrier = SignalCalculator.CalculateCarrier(parameters);
+var result = SignalCalculator.CalculateResult(parameters);
+var spectrum = SignalCalculator.CalculateSpectrum(parameters);
+var secondSpectrum = SignalCalculator.CalculateSpectrum(parameters);
 
-Check(first.Modulating.Values.Length == 1024, "modulating samples");
-Check(first.Result.Minimum.Length == 1024, "envelope samples");
-Check(first.Carrier.Values[0] == 1, "carrier at t = 0");
-Check(Math.Abs(first.Modulating.XStep * first.Modulating.Values.Length - 3.2768) < 1e-10,
+Check(modulating.Plot.Values.Length == 1024, "modulating samples");
+Check(result.Plot.Minimum.Length == 1024, "envelope samples");
+Check(carrier.Plot.Values[0] == 1, "carrier at t = 0");
+Check(Math.Abs(modulating.Plot.XStep * modulating.Plot.Values.Length - 3.2768) < 1e-10,
     "duration");
-Check(first.Spectrum.Values.SequenceEqual(second.Spectrum.Values), "zero-noise repeatability");
-Check(first.SpectrumSampleCount == 32768, "default FFT size");
-Check(first.MemoryBytes > 32768 * 16, "calculation array memory reported");
+Check(spectrum.Plot.Values.SequenceEqual(secondSpectrum.Plot.Values), "zero-noise repeatability");
+Check(spectrum.SpectrumSampleCount == 32768, "default FFT size");
+Check(spectrum.MemoryBytes > 32768 * 16, "FFT array memory reported");
 
-var large = SignalCalculator.Calculate(new SignalRequest { SampleCount = 4294967296, NoisePower = 0 });
-Check(large.SpectrumSampleCount == 131072, "large recording uses bounded FFT window");
-Check(large.MemoryBytes > first.MemoryBytes, "larger FFT needs more memory");
-Check(large.Result.Minimum.Length == 1024, "large recording envelope size");
-Check(Math.Abs(large.Result.XStep * large.Result.Minimum.Length - 429496.7296) < 1e-6,
+var largeParameters = new SignalRequest { SampleCount = 4294967296, NoisePower = 0 };
+var largeResult = SignalCalculator.CalculateResult(largeParameters);
+var largeSpectrum = SignalCalculator.CalculateSpectrum(largeParameters);
+Check(largeSpectrum.SpectrumSampleCount == 131072, "large recording uses bounded FFT window");
+Check(largeSpectrum.MemoryBytes > spectrum.MemoryBytes, "larger FFT needs more memory");
+Check(largeResult.Plot.Minimum.Length == 1024, "large recording envelope size");
+Check(Math.Abs(largeResult.Plot.XStep * largeResult.Plot.Minimum.Length - 429496.7296) < 1e-6,
     "large recording duration");
 
 double PeakNear(double frequencyHz)
 {
-    int bin = (int)Math.Round((frequencyHz / 1000 - first.Spectrum.XStart) /
-                              first.Spectrum.XStep);
-    return first.Spectrum.Values.Skip(bin - 2).Take(5).Max();
+    int bin = (int)Math.Round((frequencyHz / 1000 - spectrum.Plot.XStart) /
+                              spectrum.Plot.XStep);
+    return spectrum.Plot.Values.Skip(bin - 2).Take(5).Max();
 }
 
 Check(PeakNear(1_000_000) > -2, "carrier spectrum peak");
