@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const props = defineProps({
   values: { type: Array, default: () => [] },
@@ -14,7 +14,62 @@ const props = defineProps({
 })
 
 const canvas = ref(null)
+const count = computed(() => props.values.length || props.minimum.length)
+const zoom = ref(1)
+const viewStart = ref(0)
 let observer
+let dragX = null
+let dragStart = 0
+const left = 55
+const rightPadding = 18
+
+function visibleRange() {
+  return Math.max(1, count.value - 1) / zoom.value
+}
+
+function clampStart(start, range = visibleRange()) {
+  return Math.max(0, Math.min(start, Math.max(0, count.value - 1 - range)))
+}
+
+function changeZoom(factor, position = 0.5) {
+  if (count.value < 2) return
+  const nextZoom = Math.max(1, Math.min(32, zoom.value * factor))
+  const anchor = clampStart(viewStart.value) + position * visibleRange()
+  const nextRange = (count.value - 1) / nextZoom
+  viewStart.value = clampStart(anchor - position * nextRange, nextRange)
+  zoom.value = nextZoom
+}
+
+function resetZoom() {
+  zoom.value = 1
+  viewStart.value = 0
+}
+
+function onWheel(event) {
+  if (count.value < 2) return
+  event.preventDefault()
+  const rect = canvas.value.getBoundingClientRect()
+  const position = Math.max(0, Math.min(1,
+    (event.clientX - rect.left - left) / (rect.width - left - rightPadding)))
+  changeZoom(event.deltaY < 0 ? 1.5 : 1 / 1.5, position)
+}
+
+function startDrag(event) {
+  if (zoom.value === 1) return
+  dragX = event.clientX
+  dragStart = clampStart(viewStart.value)
+  canvas.value.setPointerCapture(event.pointerId)
+}
+
+function moveDrag(event) {
+  if (dragX === null) return
+  const plotWidth = canvas.value.clientWidth - left - rightPadding
+  viewStart.value = clampStart(dragStart + (dragX - event.clientX) * visibleRange() / plotWidth)
+}
+
+function stopDrag() {
+  dragX = null
+}
 
 function draw() {
   const element = canvas.value
@@ -30,14 +85,17 @@ function draw() {
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
   ctx.clearRect(0, 0, width, height)
 
-  const left = 55
   const top = 14
-  const right = width - 18
+  const right = width - rightPadding
   const bottom = height - 35
   const plotWidth = right - left
   const plotHeight = bottom - top
-  const count = props.values.length || props.minimum.length
-  const xEnd = props.xStart + Math.max(0, count - 1) * props.xStep
+  const points = count.value
+  const range = visibleRange()
+  const start = clampStart(viewStart.value, range)
+  const xStart = props.xStart + start * props.xStep
+  const xEnd = props.xStart + (start + range) * props.xStep
+  const xDigits = xEnd - xStart < 1 ? 3 : xEnd - xStart < 10 ? 2 : 1
 
   ctx.font = '11px system-ui, sans-serif'
   ctx.lineWidth = 1
@@ -52,17 +110,17 @@ function draw() {
     ctx.moveTo(left, y)
     ctx.lineTo(right, y)
     ctx.stroke()
-    const xValue = props.xStart + (xEnd - props.xStart) * tick / 4
+    const xValue = xStart + (xEnd - xStart) * tick / 4
     const yValue = props.yMin + (props.yMax - props.yMin) * tick / 4
     ctx.textAlign = 'center'
-    ctx.fillText(xValue.toFixed(1), x, bottom + 16)
+    ctx.fillText(xValue.toFixed(xDigits), x, bottom + 16)
     ctx.textAlign = 'right'
     ctx.fillText(yValue.toFixed(1), left - 7, y + 4)
   }
   ctx.textAlign = 'center'
   ctx.fillText(props.unit, (left + right) / 2, height - 4)
 
-  if (!count) {
+  if (!points) {
     ctx.fillStyle = '#93a3b5'
     ctx.fillText('Нажмите «Старт»', (left + right) / 2, (top + bottom) / 2)
     return
@@ -79,7 +137,7 @@ function draw() {
   if (props.minimum.length) {
     ctx.beginPath()
     props.minimum.forEach((low, index) => {
-      const x = left + plotWidth * index / Math.max(1, count - 1)
+      const x = left + plotWidth * (index - start) / range
       ctx.moveTo(x, yAt(low))
       ctx.lineTo(x, yAt(props.maximum[index]))
     })
@@ -87,7 +145,7 @@ function draw() {
   } else {
     ctx.beginPath()
     props.values.forEach((value, index) => {
-      const x = left + plotWidth * index / Math.max(1, count - 1)
+      const x = left + plotWidth * (index - start) / range
       if (index === 0) ctx.moveTo(x, yAt(value))
       else ctx.lineTo(x, yAt(value))
     })
@@ -103,9 +161,19 @@ onMounted(() => {
 })
 onBeforeUnmount(() => observer?.disconnect())
 watch(() => [props.values, props.minimum, props.maximum, props.xStart,
-  props.xStep, props.yMin, props.yMax], draw)
+  props.xStep, props.yMin, props.yMax, zoom.value, viewStart.value], draw)
 </script>
 
 <template>
-  <canvas ref="canvas" class="plot-canvas" role="img" aria-label="График сигнала"></canvas>
+  <div class="plot-widget">
+    <div class="plot-controls" aria-label="Масштаб графика по горизонтали">
+      <button type="button" aria-label="Уменьшить масштаб" title="Уменьшить масштаб" :disabled="zoom === 1" @click="changeZoom(0.5)">−</button>
+      <span>{{ zoom.toFixed(1) }}×</span>
+      <button type="button" aria-label="Увеличить масштаб" title="Увеличить масштаб" :disabled="count < 2 || zoom === 32" @click="changeZoom(2)">+</button>
+      <button type="button" title="Сбросить масштаб" :disabled="zoom === 1" @click="resetZoom">Сброс</button>
+    </div>
+    <canvas ref="canvas" class="plot-canvas" role="img" aria-label="График сигнала"
+      @wheel="onWheel" @pointerdown="startDrag" @pointermove="moveDrag"
+      @pointerup="stopDrag" @pointercancel="stopDrag" @dblclick="resetZoom"></canvas>
+  </div>
 </template>
