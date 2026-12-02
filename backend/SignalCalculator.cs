@@ -5,12 +5,37 @@ namespace SignalServer;
 
 public sealed class SignalRequest
 {
+    public Guid BatchId { get; set; }
     public double CarrierHz { get; set; } = 1_000_000;
     public double ModulatingHz { get; set; } = 1_000;
     public double ModulationAmplitude { get; set; } = 0.5;
     public double NoisePower { get; set; } = 0.01;
     public ulong SampleCount { get; set; } = 32768;
     public int? NoiseSeed { get; set; }
+}
+
+public readonly record struct SignalSample(double Modulating, double Carrier, double Result);
+
+public sealed class SignalBatch(
+    SignalRequest request, SignalSample[] window, SignalSample[] timeline, int pointsPerColumn,
+    double generationMilliseconds)
+{
+    private SignalRequest Request { get; } = request;
+    public SignalSample[] Window { get; } = window;
+    public SignalSample[] Timeline { get; } = timeline;
+    public int PointsPerColumn { get; } = pointsPerColumn;
+    public double GenerationMilliseconds { get; } = generationMilliseconds;
+    public long MemoryBytes { get; } =
+        (long)(window.Length + (ReferenceEquals(window, timeline) ? 0 : timeline.Length)) * 24;
+    public int CompletedRequests;
+
+    public bool Matches(SignalRequest other) =>
+        Request.CarrierHz == other.CarrierHz &&
+        Request.ModulatingHz == other.ModulatingHz &&
+        Request.ModulationAmplitude == other.ModulationAmplitude &&
+        Request.NoisePower == other.NoisePower &&
+        Request.SampleCount == other.SampleCount &&
+        Request.NoiseSeed == other.NoiseSeed;
 }
 
 public sealed record LinePlot(double XStep, double[] Values);
@@ -37,37 +62,65 @@ public static class SignalCalculator
         request.SampleCount is >= 32768 and <= 4294967296 &&
         (request.SampleCount & (request.SampleCount - 1)) == 0;
 
-    public static PlotResponse<LinePlot> CalculateModulating(SignalRequest request)
+    public static SignalBatch GenerateSamples(SignalRequest request)
+    {
+        var timer = Stopwatch.StartNew();
+        int windowCount = (int)Math.Min(request.SampleCount, (ulong)MaxFftSamples);
+        var window = new SignalSample[windowCount];
+        bool fullRecord = request.SampleCount <= MaxFftSamples;
+        var timeline = fullRecord ? window : new SignalSample[PlotCount * EnvelopeSamplesPerColumn];
+        int pointsPerColumn = fullRecord
+            ? (int)(request.SampleCount / PlotCount)
+            : EnvelopeSamplesPerColumn;
+        double noiseSigma = Math.Sqrt(request.NoisePower);
+        Random random = request.NoiseSeed is int seed ? new Random(seed) : Random.Shared;
+
+        for (int i = 0; i < window.Length; i++)
+            window[i] = CreateSample((ulong)i, request, noiseSigma, random);
+
+        if (!fullRecord)
+        {
+            ulong samplesPerColumn = request.SampleCount / PlotCount;
+            for (int column = 0; column < PlotCount; column++)
+            {
+                ulong columnStart = (ulong)column * samplesPerColumn;
+                for (int point = 0; point < EnvelopeSamplesPerColumn; point++)
+                {
+                    ulong sample = columnStart + (ulong)point * samplesPerColumn / EnvelopeSamplesPerColumn;
+                    timeline[column * EnvelopeSamplesPerColumn + point] = sample < (ulong)window.Length
+                        ? window[(int)sample]
+                        : CreateSample(sample, request, noiseSigma, random);
+                }
+            }
+        }
+
+        timer.Stop();
+        return new SignalBatch(request, window, timeline, pointsPerColumn, timer.Elapsed.TotalMilliseconds);
+    }
+
+    public static PlotResponse<LinePlot> CalculateModulating(SignalRequest request, SignalBatch batch)
     {
         var timer = Stopwatch.StartNew();
         var values = new double[PlotCount];
-        ulong samplesPerColumn = request.SampleCount / PlotCount;
         for (int column = 0; column < PlotCount; column++)
-        {
-            double time = (ulong)column * samplesPerColumn * TimeStep;
-            values[column] = request.ModulationAmplitude *
-                Math.Sin(2 * Pi * request.ModulatingHz * time);
-        }
+            values[column] = batch.Timeline[column * batch.PointsPerColumn].Modulating;
 
         timer.Stop();
         double durationMs = request.SampleCount * TimeStep * 1000;
         return new PlotResponse<LinePlot>(
             new LinePlot(durationMs / PlotCount, values),
-            timer.Elapsed.TotalMilliseconds,
-            (long)values.Length * 8);
+            batch.GenerationMilliseconds + timer.Elapsed.TotalMilliseconds,
+            batch.MemoryBytes + (long)values.Length * 8);
     }
 
-    public static PlotResponse<LinePlot> CalculateCarrier(SignalRequest request)
+    public static PlotResponse<LinePlot> CalculateCarrier(SignalRequest request, SignalBatch batch)
     {
         var timer = Stopwatch.StartNew();
         double carrierViewUs = Math.Clamp(20_000_000.0 / request.CarrierHz, 5, 100);
         int carrierCount = (int)Math.Floor(carrierViewUs / (TimeStep * 1_000_000)) + 1;
         var values = new double[carrierCount];
         for (int i = 0; i < carrierCount; i++)
-        {
-            double time = i * TimeStep;
-            values[i] = Math.Cos(2 * Pi * request.CarrierHz * time);
-        }
+            values[i] = batch.Window[i].Carrier;
 
         timer.Stop();
         return new PlotResponse<LinePlot>(
@@ -76,40 +129,19 @@ public static class SignalCalculator
             (long)values.Length * 8);
     }
 
-    public static PlotResponse<EnvelopePlot> CalculateResult(SignalRequest request)
+    public static PlotResponse<EnvelopePlot> CalculateResult(SignalRequest request, SignalBatch batch)
     {
         var timer = Stopwatch.StartNew();
         var minimum = new double[PlotCount];
         var maximum = new double[PlotCount];
         Array.Fill(minimum, double.PositiveInfinity);
         Array.Fill(maximum, double.NegativeInfinity);
-        ulong samplesPerColumn = request.SampleCount / PlotCount;
-        double noiseSigma = Math.Sqrt(request.NoisePower);
-        Random random = request.NoiseSeed is int seed ? new Random(seed) : Random.Shared;
-
-        if (request.SampleCount <= MaxFftSamples)
+        for (int i = 0; i < batch.Timeline.Length; i++)
         {
-            for (ulong i = 0; i < request.SampleCount; i++)
-            {
-                int column = (int)(i / samplesPerColumn);
-                double value = SignalAt(i, request, noiseSigma, random);
-                minimum[column] = Math.Min(minimum[column], value);
-                maximum[column] = Math.Max(maximum[column], value);
-            }
-        }
-        else
-        {
-            for (int column = 0; column < PlotCount; column++)
-            {
-                ulong columnStart = (ulong)column * samplesPerColumn;
-                for (int point = 0; point < EnvelopeSamplesPerColumn; point++)
-                {
-                    ulong sample = columnStart + (ulong)point * samplesPerColumn / EnvelopeSamplesPerColumn;
-                    double value = SignalAt(sample, request, noiseSigma, random);
-                    minimum[column] = Math.Min(minimum[column], value);
-                    maximum[column] = Math.Max(maximum[column], value);
-                }
-            }
+            int column = i / batch.PointsPerColumn;
+            double value = batch.Timeline[i].Result;
+            minimum[column] = Math.Min(minimum[column], value);
+            maximum[column] = Math.Max(maximum[column], value);
         }
 
         timer.Stop();
@@ -120,19 +152,16 @@ public static class SignalCalculator
             (long)(minimum.Length + maximum.Length) * 8);
     }
 
-    public static SpectrumResponse CalculateSpectrum(SignalRequest request)
+    public static SpectrumResponse CalculateSpectrum(SignalRequest request, SignalBatch batch)
     {
         var timer = Stopwatch.StartNew();
-        int fftCount = (int)Math.Min(request.SampleCount, (ulong)MaxFftSamples);
+        int fftCount = batch.Window.Length;
         var frequencyData = new Complex[fftCount];
         double windowSum = 0;
-        double noiseSigma = Math.Sqrt(request.NoisePower);
-        Random random = request.NoiseSeed is int seed ? new Random(seed) : Random.Shared;
         for (int i = 0; i < fftCount; i++)
         {
-            double value = SignalAt((ulong)i, request, noiseSigma, random);
             double window = 0.5 - 0.5 * Math.Cos(2 * Pi * i / (fftCount - 1));
-            frequencyData[i] = new Complex(value * window, 0);
+            frequencyData[i] = new Complex(batch.Window[i].Result * window, 0);
             windowSum += window;
         }
 
@@ -157,13 +186,15 @@ public static class SignalCalculator
             fftCount);
     }
 
-    private static double SignalAt(ulong sample, SignalRequest request, double noiseSigma, Random random)
+    private static SignalSample CreateSample(
+        ulong sample, SignalRequest request, double noiseSigma, Random random)
     {
         double time = sample * TimeStep;
-        double mod = request.ModulationAmplitude * Math.Sin(2 * Pi * request.ModulatingHz * time);
-        double wave = Math.Cos(2 * Pi * request.CarrierHz * time);
-        return (1 + mod) * wave +
+        double modulating = request.ModulationAmplitude * Math.Sin(2 * Pi * request.ModulatingHz * time);
+        double carrier = Math.Cos(2 * Pi * request.CarrierHz * time);
+        double result = (1 + modulating) * carrier +
             (noiseSigma > 0 ? noiseSigma * NormalNoise(random) : 0);
+        return new SignalSample(modulating, carrier, result);
     }
 
     private static double NormalNoise(Random random)

@@ -30,6 +30,7 @@ async function calculate(id) {
   controller = new AbortController()
   try {
     const body = JSON.stringify({
+      batchId: crypto.randomUUID(),
       carrierHz: parameters.carrierMHz * 1_000_000,
       modulatingHz: parameters.modulatingKHz * 1_000,
       modulationAmplitude: parameters.modulationAmplitude,

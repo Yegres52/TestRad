@@ -1,12 +1,16 @@
 using SignalServer;
 
 var parameters = new SignalRequest { NoisePower = 0 };
-var modulating = SignalCalculator.CalculateModulating(parameters);
-var carrier = SignalCalculator.CalculateCarrier(parameters);
-var result = SignalCalculator.CalculateResult(parameters);
-var spectrum = SignalCalculator.CalculateSpectrum(parameters);
-var secondSpectrum = SignalCalculator.CalculateSpectrum(parameters);
+var batch = SignalCalculator.GenerateSamples(parameters);
+var modulating = SignalCalculator.CalculateModulating(parameters, batch);
+var carrier = SignalCalculator.CalculateCarrier(parameters, batch);
+var result = SignalCalculator.CalculateResult(parameters, batch);
+var spectrum = SignalCalculator.CalculateSpectrum(parameters, batch);
+var secondSpectrum = SignalCalculator.CalculateSpectrum(parameters, batch);
 
+Check(ReferenceEquals(batch.Window, batch.Timeline), "small recording uses one source array");
+Check(result.Plot.Minimum[0] == batch.Window.Take(batch.PointsPerColumn).Min(sample => sample.Result),
+    "envelope uses source samples");
 Check(modulating.Plot.Values.Length == 1024, "modulating samples");
 Check(result.Plot.Minimum.Length == 1024, "envelope samples");
 Check(carrier.Plot.Values[0] == 1, "carrier at t = 0");
@@ -17,8 +21,12 @@ Check(spectrum.SpectrumSampleCount == 32768, "default FFT size");
 Check(spectrum.MemoryBytes > 32768 * 16, "FFT array memory reported");
 
 var largeParameters = new SignalRequest { SampleCount = 4294967296, NoisePower = 0 };
-var largeResult = SignalCalculator.CalculateResult(largeParameters);
-var largeSpectrum = SignalCalculator.CalculateSpectrum(largeParameters);
+var largeBatch = SignalCalculator.GenerateSamples(largeParameters);
+var largeResult = SignalCalculator.CalculateResult(largeParameters, largeBatch);
+var largeSpectrum = SignalCalculator.CalculateSpectrum(largeParameters, largeBatch);
+Check(largeBatch.Window.Length == 131072, "large recording bounded source window");
+Check(largeBatch.Timeline.Length == 32768, "large recording sampled timeline");
+Check(largeBatch.Timeline[0] == largeBatch.Window[0], "overlapping samples are shared");
 Check(largeSpectrum.SpectrumSampleCount == 131072, "large recording uses bounded FFT window");
 Check(largeSpectrum.MemoryBytes > spectrum.MemoryBytes, "larger FFT needs more memory");
 Check(largeResult.Plot.Minimum.Length == 1024, "large recording envelope size");
