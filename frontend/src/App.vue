@@ -118,6 +118,10 @@ onBeforeUnmount(stop)
           <span>Максимум <strong>{{ maxTime.toFixed(2) }} мс</strong></span>
         </div>
       </div>
+      <div class="memory-card" aria-live="polite">
+        <span>Память расчёта (массивы)</span>
+        <strong>{{ data ? `≈ ${(data.memoryBytes / 1024 / 1024).toFixed(2)} МиБ` : '—' }}</strong>
+      </div>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
     </section>
 

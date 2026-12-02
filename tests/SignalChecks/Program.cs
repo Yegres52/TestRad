@@ -11,9 +11,11 @@ Check(Math.Abs(first.Modulating.XStep * first.Modulating.Values.Length - 3.2768)
     "duration");
 Check(first.Spectrum.Values.SequenceEqual(second.Spectrum.Values), "zero-noise repeatability");
 Check(first.SpectrumSampleCount == 32768, "default FFT size");
+Check(first.MemoryBytes > 32768 * 16, "calculation array memory reported");
 
 var large = SignalCalculator.Calculate(new SignalRequest { SampleCount = 4294967296, NoisePower = 0 });
 Check(large.SpectrumSampleCount == 131072, "large recording uses bounded FFT window");
+Check(large.MemoryBytes > first.MemoryBytes, "larger FFT needs more memory");
 Check(large.Result.Minimum.Length == 1024, "large recording envelope size");
 Check(Math.Abs(large.Result.XStep * large.Result.Minimum.Length - 429496.7296) < 1e-6,
     "large recording duration");

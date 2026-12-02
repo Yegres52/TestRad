@@ -13,6 +13,8 @@ input, select { width: 100%; padding: 8px; border: 1px solid #bfcbd3; border-rad
 .control-footer { flex-wrap: wrap; margin-top: 16px; }
 .metrics { margin-left: auto; }
 .metrics strong { display: block; }
+.memory-card { display: inline-grid; gap: 4px; margin-top: 16px; padding: 10px 14px; border: 1px solid #d8e0e5; border-radius: 6px; }
+.memory-card strong { font-size: 20px; }
 button { padding: 8px 16px; border: 0; border-radius: 6px; background: #e9eef1; color: inherit; font: inherit; cursor: pointer; }
 button:disabled { opacity: .5; cursor: default; }
 .start-button { background: #0a8b81; color: white; }

@@ -21,7 +21,8 @@ public sealed record SignalResponse(
     EnvelopePlot Result,
     SpectrumPlot Spectrum,
     double ComputeMilliseconds,
-    int SpectrumSampleCount);
+    int SpectrumSampleCount,
+    long MemoryBytes);
 
 public static class SignalCalculator
 {
@@ -116,6 +117,8 @@ public static class SignalCalculator
             spectrum[i - firstBin] = 20 * Math.Log10(Math.Max(amplitude, 1e-6));
         }
 
+        long memoryBytes = (long)frequencyData.Length * 16 +
+            (long)(modulating.Length + minimum.Length + maximum.Length + carrier.Length + spectrum.Length) * 8;
         timer.Stop();
         double durationMs = sampleCount * TimeStep * 1000;
         return new SignalResponse(
@@ -124,7 +127,8 @@ public static class SignalCalculator
             new EnvelopePlot(durationMs / PlotCount, minimum, maximum),
             new SpectrumPlot(firstBin * binHz / 1000, binHz / 1000, spectrum),
             timer.Elapsed.TotalMilliseconds,
-            fftCount);
+            fftCount,
+            memoryBytes);
     }
 
     private static double NormalNoise()
