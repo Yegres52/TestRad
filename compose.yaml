@@ -1,5 +1,6 @@
 services:
   app:
     build: .
+    mem_limit: ${APP_MEMORY_LIMIT:-1g}
     ports:
       - "8080:8080"
