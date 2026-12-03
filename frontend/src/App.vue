@@ -10,6 +10,7 @@ const parameters = reactive({
   sampleCount: 32768
 })
 const sampleCounts = Array.from({ length: 18 }, (_, index) => 2 ** (index + 15))
+const spectrumView = ref({ start: 0, end: 1 })
 const data = ref(null)
 const running = ref(false)
 const error = ref('')
@@ -26,6 +27,10 @@ const modulationRange = computed(() => Math.max(1, parameters.modulationAmplitud
 const resultRange = computed(() => 1.2 + parameters.modulationAmplitude +
   4 * Math.sqrt(parameters.noisePower))
 
+function setSpectrumView(view) {
+  spectrumView.value = view
+}
+
 async function calculate(id) {
   controller = new AbortController()
   try {
@@ -36,7 +41,8 @@ async function calculate(id) {
       modulationAmplitude: parameters.modulationAmplitude,
       noisePower: parameters.noisePower,
       sampleCount: parameters.sampleCount,
-      noiseSeed: Math.floor(Math.random() * 2_147_483_647)
+      noiseSeed: Math.floor(Math.random() * 2_147_483_647),
+      spectrumView: spectrumView.value
     })
     const names = ['modulating', 'carrier', 'result', 'spectrum']
     const parts = await Promise.all(names.map(async name => {
@@ -143,25 +149,29 @@ onBeforeUnmount(stop)
     <section class="charts" aria-label="Графики сигнала">
       <article class="chart-card">
         <div class="chart-heading"><h2>Модулирующий сигнал</h2><span>ВРЕМЯ</span></div>
-        <PlotCanvas :values="data?.modulating.values" :x-step="data?.modulating.xStep"
+        <PlotCanvas :values="data?.modulating.values" :x-start="data?.modulating.xStart"
+          :x-step="data?.modulating.xStep" :domain-end="data?.modulating.domainEnd"
           :y-min="-modulationRange" :y-max="modulationRange" unit="Время, мс" color="#0a8b81" />
       </article>
       <article class="chart-card">
         <div class="chart-heading"><h2>Несущая частота</h2><span>УВЕЛИЧЕННЫЙ УЧАСТОК</span></div>
-        <PlotCanvas :values="data?.carrier.values" :x-step="data?.carrier.xStep"
+        <PlotCanvas :values="data?.carrier.values" :x-start="data?.carrier.xStart"
+          :x-step="data?.carrier.xStep" :domain-end="data?.carrier.domainEnd"
           :y-min="-1.2" :y-max="1.2" unit="Время, мкс" color="#7565c9" />
       </article>
       <article class="chart-card">
         <div class="chart-heading"><h2>АМ сигнал с шумом</h2><span>ОГИБАЮЩАЯ</span></div>
         <PlotCanvas :minimum="data?.result.minimum" :maximum="data?.result.maximum"
-          :x-step="data?.result.xStep" :y-min="-resultRange" :y-max="resultRange"
+          :x-start="data?.result.xStart" :x-step="data?.result.xStep"
+          :domain-end="data?.result.domainEnd" :y-min="-resultRange" :y-max="resultRange"
           unit="Время, мс" color="#147ca6" />
       </article>
       <article class="chart-card">
         <div class="chart-heading"><h2>Спектр возле несущей</h2><span>АМПЛИТУДА, дБ</span></div>
         <PlotCanvas :values="data?.spectrum.values" :x-start="data?.spectrum.xStart"
-          :x-step="data?.spectrum.xStep" :y-min="-100" :y-max="10"
-          unit="Частота, кГц" color="#df8548" />
+          :x-step="data?.spectrum.xStep" :domain-start="data?.spectrum.domainStart"
+          :domain-end="data?.spectrum.domainEnd" :y-min="-100" :y-max="10"
+          unit="Частота, кГц" color="#df8548" @view-change="setSpectrumView" />
       </article>
     </section>
 
@@ -169,6 +179,9 @@ onBeforeUnmount(stop)
       Шаг дискретизации 0,1 мкс · Длительность записи {{ durationSeconds.toLocaleString('ru-RU') }} с · Новый шум на каждом цикле
       <template v-if="data && parameters.sampleCount > data.spectrumSampleCount">
         · Спектр по окну {{ data.spectrumSampleCount.toLocaleString('ru-RU') }} отсчётов; временной график по выборкам
+      </template>
+      <template v-if="data && spectrumView.end - spectrumView.start < 1 && data.spectrumSampleCount === parameters.sampleCount">
+        · Для более детального спектра увеличьте количество отсчётов
       </template>
     </footer>
   </main>

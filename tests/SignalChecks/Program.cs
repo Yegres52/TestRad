@@ -9,7 +9,7 @@ var spectrum = SignalCalculator.CalculateSpectrum(parameters, batch);
 var secondSpectrum = SignalCalculator.CalculateSpectrum(parameters, batch);
 
 Check(ReferenceEquals(batch.Window, batch.Timeline), "small recording uses one source array");
-Check(result.Plot.Minimum[0] == batch.Window.Take(batch.PointsPerColumn).Min(sample => sample.Result),
+Check(result.Plot.Minimum[0] == batch.Window.Take(batch.Window.Length / 1024).Min(sample => sample.Result),
     "envelope uses source samples");
 Check(modulating.Plot.Values.Length == 1024, "modulating samples");
 Check(result.Plot.Minimum.Length == 1024, "envelope samples");
@@ -32,6 +32,31 @@ Check(largeSpectrum.MemoryBytes > spectrum.MemoryBytes, "larger FFT needs more m
 Check(largeResult.Plot.Minimum.Length == 1024, "large recording envelope size");
 Check(Math.Abs(largeResult.Plot.XStep * largeResult.Plot.Minimum.Length - 429496.7296) < 1e-6,
     "large recording duration");
+
+var zoomParameters = new SignalRequest
+{
+    SampleCount = 4294967296,
+    NoisePower = 0,
+    SpectrumView = new SignalView(0.4, 0.6)
+};
+var zoomBatch = SignalCalculator.GenerateSamples(zoomParameters);
+var zoomModulating = SignalCalculator.CalculateModulating(zoomParameters, zoomBatch);
+var zoomCarrier = SignalCalculator.CalculateCarrier(zoomParameters, zoomBatch);
+var zoomResult = SignalCalculator.CalculateResult(zoomParameters, zoomBatch);
+var zoomSpectrum = SignalCalculator.CalculateSpectrum(zoomParameters, zoomBatch);
+Check(zoomSpectrum.SpectrumSampleCount == 524288, "zoom increases FFT resolution");
+Check(zoomSpectrum.Plot.XStep < largeSpectrum.Plot.XStep, "spectrum bins become narrower");
+Check(zoomBatch.Timeline.Length == largeBatch.Timeline.Length,
+    "spectrum zoom leaves time samples unchanged");
+Check(zoomModulating.Plot.Values.SequenceEqual(
+    SignalCalculator.CalculateModulating(largeParameters, largeBatch).Plot.Values),
+    "modulating graph is unchanged by spectrum zoom");
+Check(zoomCarrier.Plot.Values.SequenceEqual(
+    SignalCalculator.CalculateCarrier(largeParameters, largeBatch).Plot.Values),
+    "carrier graph is unchanged by spectrum zoom");
+Check(zoomResult.Plot.Minimum.SequenceEqual(largeResult.Plot.Minimum) &&
+      zoomResult.Plot.Maximum.SequenceEqual(largeResult.Plot.Maximum),
+    "result graph is unchanged by spectrum zoom");
 
 double PeakNear(double frequencyHz)
 {

@@ -7,11 +7,14 @@ const props = defineProps({
   maximum: { type: Array, default: () => [] },
   xStart: { type: Number, default: 0 },
   xStep: { type: Number, default: 1 },
+  domainStart: { type: Number, default: null },
+  domainEnd: { type: Number, default: null },
   yMin: { type: Number, default: -1 },
   yMax: { type: Number, default: 1 },
   unit: { type: String, default: '' },
   color: { type: String, default: '#0d847b' }
 })
+const emit = defineEmits(['view-change'])
 
 const canvas = ref(null)
 const count = computed(() => props.values.length || props.minimum.length)
@@ -24,25 +27,31 @@ const left = 55
 const rightPadding = 18
 
 function visibleRange() {
-  return Math.max(1, count.value - 1) / zoom.value
+  return 1 / zoom.value
 }
 
 function clampStart(start, range = visibleRange()) {
-  return Math.max(0, Math.min(start, Math.max(0, count.value - 1 - range)))
+  return Math.max(0, Math.min(start, 1 - range))
+}
+
+function notifyView() {
+  emit('view-change', { start: viewStart.value, end: Math.min(1, viewStart.value + visibleRange()) })
 }
 
 function changeZoom(factor, position = 0.5) {
   if (count.value < 2) return
   const nextZoom = Math.max(1, Math.min(32, zoom.value * factor))
   const anchor = clampStart(viewStart.value) + position * visibleRange()
-  const nextRange = (count.value - 1) / nextZoom
+  const nextRange = 1 / nextZoom
   viewStart.value = clampStart(anchor - position * nextRange, nextRange)
   zoom.value = nextZoom
+  notifyView()
 }
 
 function resetZoom() {
   zoom.value = 1
   viewStart.value = 0
+  notifyView()
 }
 
 function onWheel(event) {
@@ -65,6 +74,7 @@ function moveDrag(event) {
   if (dragX === null) return
   const plotWidth = canvas.value.clientWidth - left - rightPadding
   viewStart.value = clampStart(dragStart + (dragX - event.clientX) * visibleRange() / plotWidth)
+  notifyView()
 }
 
 function stopDrag() {
@@ -93,8 +103,11 @@ function draw() {
   const points = count.value
   const range = visibleRange()
   const start = clampStart(viewStart.value, range)
-  const xStart = props.xStart + start * props.xStep
-  const xEnd = props.xStart + (start + range) * props.xStep
+  const domainStart = props.domainStart ?? props.xStart
+  const domainEnd = props.domainEnd ?? props.xStart + Math.max(0, points - 1) * props.xStep
+  const domainWidth = Math.max(1e-12, domainEnd - domainStart)
+  const xStart = domainStart + start * domainWidth
+  const xEnd = xStart + range * domainWidth
   const xDigits = xEnd - xStart < 1 ? 3 : xEnd - xStart < 10 ? 2 : 1
 
   ctx.font = '11px system-ui, sans-serif'
@@ -127,6 +140,8 @@ function draw() {
   }
 
   const yAt = value => bottom - (value - props.yMin) * plotHeight / (props.yMax - props.yMin)
+  const xAt = index => left + plotWidth *
+    (props.xStart + index * props.xStep - xStart) / (xEnd - xStart)
   ctx.save()
   ctx.beginPath()
   ctx.rect(left, top, plotWidth, plotHeight)
@@ -137,7 +152,7 @@ function draw() {
   if (props.minimum.length) {
     ctx.beginPath()
     props.minimum.forEach((low, index) => {
-      const x = left + plotWidth * (index - start) / range
+      const x = xAt(index)
       ctx.moveTo(x, yAt(low))
       ctx.lineTo(x, yAt(props.maximum[index]))
     })
@@ -145,7 +160,7 @@ function draw() {
   } else {
     ctx.beginPath()
     props.values.forEach((value, index) => {
-      const x = left + plotWidth * (index - start) / range
+      const x = xAt(index)
       if (index === 0) ctx.moveTo(x, yAt(value))
       else ctx.lineTo(x, yAt(value))
     })
@@ -161,7 +176,8 @@ onMounted(() => {
 })
 onBeforeUnmount(() => observer?.disconnect())
 watch(() => [props.values, props.minimum, props.maximum, props.xStart,
-  props.xStep, props.yMin, props.yMax, zoom.value, viewStart.value], draw)
+  props.xStep, props.domainStart, props.domainEnd, props.yMin, props.yMax,
+  zoom.value, viewStart.value], draw)
 </script>
 
 <template>
